@@ -14,6 +14,8 @@ type request struct {
 	Head, Gateway, Local, Fingerprint   string
 	Version, DisplayResolution          string
 	WiFi, CheckOnly, Uninstall, CarPlay bool
+	Backup                              bool   // only copy the head unit's apps to this computer
+	Restore                             string // ID of a computer backup to put back on the head unit
 }
 
 type outcome struct {
@@ -62,10 +64,16 @@ func perform(in request) outcome {
 	if in.CarPlay {
 		return fail(errors.New("This installer provides ID6Apps menus."))
 	}
+	backupOnly := in.Backup || in.Restore != ""
+	if backupOnly && (in.EntryNav || in.CheckOnly || in.Uninstall || in.Fullscreen || in.Backup && in.Restore != "") {
+		return fail(errors.New("Choose one operation at a time. Backup and restore are available for NBT Evo."))
+	}
 	var selection []plugin
 	var entrySelection []entryMenu
 	var err error
-	if in.EntryNav {
+	if backupOnly {
+		// No menu selection: backup and restore cover every plugin folder.
+	} else if in.EntryNav {
 		if in.CarPlay || in.Fullscreen || in.WiFi || strings.TrimSpace(in.Head) == "" || in.EntryPassword == "" ||
 			(in.DisplayResolution != "" && in.DisplayResolution != "1280x480" && in.DisplayResolution != "800x480") {
 			return fail(errors.New("EntryNav2 needs wired ENET, the head-unit IP, its SSH password, and an 800 × 480 or 1280 × 480 display."))
@@ -161,7 +169,49 @@ func perform(in request) outcome {
 	}
 	runner.split = strings.Contains(strings.ToLower(string(kernel)), "hu-jacinto")
 	settings.Split = runner.split
+	// Copy the head unit's apps to this computer before anything changes. Reading many files
+	// over SSH needs more time per command than the short checks.
+	computerBackup := func(reason string) (headIdentity, string, error) {
+		id, err := identifyHead(runner, runner.split)
+		if err != nil {
+			return id, "", err
+		}
+		slow := runner
+		slow.commandTimeout = 60 * time.Second
+		dir, err := createBackup(slow, id, reason)
+		if err != nil {
+			return id, "", fmt.Errorf("Could not back up the head unit to this computer, so nothing was changed: %w", err)
+		}
+		return id, dir, nil
+	}
+	if in.Backup {
+		_, dir, err := computerBackup("manual")
+		if err != nil {
+			return fail(err)
+		}
+		return outcome{State: "backed-up", Message: "Backed up the head-unit apps and settings to " + dir}
+	}
+	if in.Restore != "" {
+		id, safety, err := computerBackup("before restoring " + in.Restore)
+		if err != nil {
+			return fail(err)
+		}
+		slow := runner
+		slow.commandTimeout = 60 * time.Second
+		tx, err := restoreBackup(slow, in.Restore, id)
+		if err != nil {
+			if tx != "" {
+				return fail(fmt.Errorf("%w. Head-unit transaction folder %s. The state before this restore is also saved in %s", err, tx, safety))
+			}
+			return fail(err)
+		}
+		return outcome{State: "restored", Message: fmt.Sprintf(
+			"Restored backup %s. Restart iDrive while parked.\nThe replaced apps are kept on the head unit in %s and on this computer in %s.", in.Restore, tx, safety)}
+	}
 	if in.Uninstall {
+		if _, _, err := computerBackup("before uninstall"); err != nil {
+			return fail(err)
+		}
 		backup, count, err := uninstall(runner, selection)
 		if err != nil {
 			if backup != "" {
@@ -195,16 +245,20 @@ func perform(in request) outcome {
 		}
 		return outcome{State: "checked", Message: fmt.Sprintf("%s (%s). Gateway: %s. Selected connectors are available.\n%s", result.Version, result.Display, target.Gateway, result.Result)}
 	}
+	_, saved, err := computerBackup("before install")
+	if err != nil {
+		return fail(err)
+	}
 	backup, err := installReplacing(runner, target.Gateway, result.screen, false, true, selection...)
 	if err != nil {
 		if backup != "" {
-			return fail(fmt.Errorf("%w. Head-unit transaction folder %s", err, backup))
+			return fail(fmt.Errorf("%w. Head-unit transaction folder %s. Computer backup %s", err, backup, saved))
 		}
 		return fail(err)
 	}
 	message := fmt.Sprintf(
-		"Installed and verified %d menus on %s (%s). Restart iDrive while parked. Backup on head unit: %s",
-		len(selection), result.Version, result.Display, backup)
+		"Installed and verified %d menus on %s (%s). Restart iDrive while parked. Backup on head unit: %s\nComputer backup for rollback: %s",
+		len(selection), result.Version, result.Display, backup, saved)
 	if !approvedFrameworkPair(result.pair) || (in.Fullscreen && result.pair != profiles["NBTevo_N18032I"]) {
 		message += "\nEarly beta: verify menu loading on this firmware while parked."
 	}

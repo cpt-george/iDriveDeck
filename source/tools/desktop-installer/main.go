@@ -81,6 +81,14 @@ func main() {
 				return
 			}
 			reply(perform(in))
+		case "backups":
+			list, err := listBackups()
+			folder, _ := backupRoot()
+			if err != nil {
+				reply(map[string]any{"Folder": folder, "Message": "Could not read the backup folder: " + err.Error()})
+				return
+			}
+			reply(map[string]any{"Folder": folder, "Backups": list})
 		case "quit":
 			reply(inspection{Result: "Installer closed."})
 			time.AfterFunc(300*time.Millisecond, func() { os.Exit(0) })
@@ -88,7 +96,7 @@ func main() {
 			http.NotFound(w, r)
 		}
 	})
-	server := http.Server{Handler: mux, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 4 * time.Minute, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 8192}
+	server := http.Server{Handler: mux, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 15 * time.Minute, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 8192}
 	fmt.Println(url)
 	if !*noBrowser {
 		switch runtime.GOOS {

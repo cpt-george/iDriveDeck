@@ -39,8 +39,18 @@ code{display:block;overflow-wrap:anywhere;margin-bottom:1rem}
 </header>
 <form id="installer">
 <label>Head unit <select id="platform"><option value="nbt">NBT Evo</option><option value="entry">EntryNav2 (early beta)</option></select></label>
-<label>Operation <select id="operation"><option value="install">Install</option><option value="uninstall">Uninstall</option><option value="fullscreen">Install full-screen apps</option><option value="remove-fullscreen">Uninstall full-screen apps</option></select></label>
-<p>Installing replaces the previous ID6Apps menu set. Select every menu you want to keep. Firmware without a verified profile is available as early beta.</p>
+<label>Operation <select id="operation"><option value="install">Install</option><option value="uninstall">Uninstall</option><option value="fullscreen">Install full-screen apps</option><option value="remove-fullscreen">Uninstall full-screen apps</option><option value="backup">Back up head unit</option><option value="restore">Restore a backup</option></select></label>
+<p id="install-note">Installing replaces the previous ID6Apps menu set. Select every menu you want to keep. Firmware without a verified profile is available as early beta. The head-unit apps and settings are backed up to this computer before every install or uninstall.</p>
+<fieldset id="backup-panel" hidden disabled>
+<legend>Backup</legend>
+<p>Copies every app folder under My Vehicle plugins and the app settings (gateway, units, gauge choices, LaunchDeck records) to this computer. Nothing on the head unit changes. BMW software and coding are not included.</p>
+<p>Saved in <span class="backup-folder">your Documents folder, “iDriveDeck Backups”</span>.</p>
+</fieldset>
+<fieldset id="restore-panel" class="options" hidden disabled>
+<legend>Backups on this computer</legend>
+<p>Restoring puts the app folders and settings back exactly as they were in the backup, including removing apps installed later. The current state is backed up first and kept on the head unit, so you can undo a restore. Backups only restore on the head-unit software they came from.</p>
+<div id="backup-list"><p>Loading…</p></div>
+</fieldset>
 <fieldset id="install-menus" class="options">
 <legend>Menus to install</legend>
 <label><input type="checkbox" name="apps" value="BoostDeck" checked>BoostDeck</label>
@@ -132,9 +142,16 @@ function updateOperation() {
   const entry = platform.value === 'entry';
   for (const option of operation.options) option.disabled = entry && !['install', 'uninstall'].includes(option.value);
   if (operation.selectedOptions[0].disabled) operation.value = 'install';
+  if (entry && ['backup', 'restore'].includes(operation.value)) operation.value = 'install';
   const removing = operation.value === 'uninstall' || operation.value === 'remove-fullscreen';
   const full = operation.value === 'fullscreen' || operation.value === 'remove-fullscreen';
-  byID('install-menus').hidden = byID('install-menus').disabled = removing || entry || full;
+  const backingUp = operation.value === 'backup', restoring = operation.value === 'restore';
+  const backupOp = backingUp || restoring;
+  byID('backup-panel').hidden = byID('backup-panel').disabled = !backingUp;
+  byID('restore-panel').hidden = byID('restore-panel').disabled = !restoring;
+  byID('install-note').hidden = backupOp;
+  if (restoring) loadBackups();
+  byID('install-menus').hidden = byID('install-menus').disabled = removing || entry || full || backupOp;
   byID('remove-menus').hidden = byID('remove-menus').disabled = !removing || entry || full;
   byID('entry-menus').hidden = byID('entry-menus').disabled = !entry;
   byID('fullscreen-menus').hidden = byID('fullscreen-menus').disabled = !full;
@@ -146,9 +163,33 @@ function updateOperation() {
   byID('version').disabled = entry;
   byID('nbt-resolution-label').style.display = entry ? 'none' : '';
   if (entry) byID('adapter').value = 'enet';
-  check.hidden = check.disabled = removing;
+  check.hidden = check.disabled = removing || backupOp;
   check.textContent = 'Check compatibility';
-  install.textContent = removing ? 'Uninstall selected menus' : full ? 'Install full-screen apps' : 'Install selected menus';
+  install.textContent = backingUp ? 'Back up now' : restoring ? 'Restore selected backup' :
+    removing ? 'Uninstall selected menus' : full ? 'Install full-screen apps' : 'Install selected menus';
+}
+async function loadBackups() {
+  const list = byID('backup-list');
+  try {
+    const result = await post('backups', {});
+    for (const span of document.querySelectorAll('.backup-folder')) span.textContent = result.Folder;
+    list.replaceChildren();
+    if (result.Message) { list.append(Object.assign(document.createElement('p'), {textContent: result.Message})); return; }
+    if (!result.Backups || !result.Backups.length) {
+      list.append(Object.assign(document.createElement('p'), {textContent: 'No backups yet. Back up the head unit first; installs and uninstalls also create one.'}));
+      return;
+    }
+    result.Backups.forEach((backup, index) => {
+      const label = document.createElement('label');
+      const input = Object.assign(document.createElement('input'), {type: 'radio', name: 'backup', value: backup.ID, checked: index === 0});
+      const when = new Date(backup.Created).toLocaleString();
+      const apps = backup.Apps && backup.Apps.length ? backup.Apps.join(', ') : 'no apps';
+      label.append(input, `${when} · ${backup.Firmware} · ${backup.Reason} · ${apps} (${backup.Files} files)`);
+      list.append(label);
+    });
+  } catch (error) {
+    list.replaceChildren(Object.assign(document.createElement('p'), {textContent: error.message}));
+  }
 }
 operation.addEventListener('change', updateOperation);
 platform.addEventListener('change', updateOperation);
@@ -169,7 +210,9 @@ async function run(request) {
   quit.disabled = true;
   operation.disabled = platform.disabled = true;
   const progress = request.CarPlay ? 'Checking the head unit and verifying the upstream CarPlay release…' :
-    request.Uninstall ? 'Moving selected menus to backup…' :
+    request.Backup ? 'Copying the head-unit apps and settings to this computer…' :
+    request.Restore ? 'Backing up the current state, then restoring the selected backup…' :
+    request.Uninstall ? 'Backing up, then moving selected menus to backup…' :
     request.CheckOnly ? 'Checking compatibility…' : 'Checking iDrive and installing selected menus…';
   report(request.Head ? progress : 'Finding iDrive on the adapter…');
   try {
@@ -181,7 +224,8 @@ async function run(request) {
       report('');
       dialog.showModal();
     } else {
-      report(result.Message, !['installed', 'checked', 'uninstalled'].includes(result.State));
+      report(result.Message, !['installed', 'checked', 'uninstalled', 'backed-up', 'restored'].includes(result.State));
+      if (operation.value === 'restore') loadBackups();
     }
   } catch (error) {
     report(error.message, true);
@@ -198,6 +242,15 @@ form.addEventListener('submit', event => {
   const removing = operation.value === 'uninstall' || operation.value === 'remove-fullscreen';
   const full = operation.value === 'fullscreen' || operation.value === 'remove-fullscreen';
   const entry = platform.value === 'entry';
+  const connection = {Head: byID('head').value, Gateway: byID('gateway').value, Version: byID('version').value,
+                      DisplayResolution: byID('resolution').value, WiFi: byID('adapter').value === 'wifi'};
+  if (operation.value === 'backup') return run({...connection, Backup: true});
+  if (operation.value === 'restore') {
+    const chosen = fields.get('backup');
+    if (!chosen) return report('Choose a backup to restore.', true);
+    if (!confirm('Restore backup ' + chosen + '?\n\nThe My Vehicle apps and their settings return to that state; apps installed later are removed (kept in a head-unit backup). The current state is backed up first.')) return;
+    return run({...connection, Restore: chosen});
+  }
   const checkOnly = !removing && event.submitter === check;
   const apps = full ? fields.getAll('fullApp') : fields.getAll(entry ? 'entryApp' : removing ? 'remove' : 'apps');
   const tuning = fields.get(full ? 'fullTuning' : 'tuning');

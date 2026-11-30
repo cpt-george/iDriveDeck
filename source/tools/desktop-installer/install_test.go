@@ -55,6 +55,7 @@ type shellFixture struct {
 	failMapRename       bool
 	failRemoveShiftDeck bool
 	corruptStagedRead   bool
+	moveGuard           string // extra fileops guard, e.g. `case "$1:$2:$3" in ...) return 1;; esac; `
 }
 
 func (f shellFixture) run(command string, input []byte, _ int) ([]byte, error) {
@@ -84,6 +85,7 @@ func (f shellFixture) run(command string, input []byte, _ int) ([]byte, error) {
 		if f.failRemoveShiftDeck {
 			guard = `case "$1:$2:$3" in move:*/Plugins/ShiftDeck:*/old-ShiftDeck) return 1;; esac; `
 		}
+		guard += f.moveGuard
 		input = append([]byte(missingUtilities+"test_fileops() { "+guard+hostFileOps+" \"$@\"; }\n"), input...)
 	}
 	process := exec.Command("sh", "-c", missingUtilities+cmd)

@@ -1,5 +1,10 @@
 # Change notes
 
+## Unreleased
+
+- NBT Evo desktop installer: backs up the head unit's My Vehicle app folders and app settings to the computer before every install and uninstall, and on request (**Back up head unit**).
+- Adds **Restore a backup**: returns the app folders and settings to a computer backup in one locked, reversible transaction, after verifying the backup and the head-unit software and backing up the current state.
+
 ## v0.7.20
 
 - BEAMer and Road Jet use a speed cutoff of 8 km/h (about 5 mph). Either app pauses or stops if speed exceeds the cutoff or the reading is lost.

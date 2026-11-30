@@ -63,6 +63,22 @@ checks. Confirm menu loading and vehicle functions while parked.
 
 If a reset leaves empty iDriveDeck folders, rerun the current installer. It backs up empty managed folders as part of the same transaction. A nonempty folder without a valid manifest needs inspection.
 
-For a working previous setup, record the installer's backup location before changing menus. If you need to roll back, use the matching intact transaction backup and its original folders. See [restore directions](AgentReadMe.md#uninstall).
+## Back up and roll back (NBT Evo)
+
+The installer copies the head unit's My Vehicle app folders and app settings to your computer before every install and uninstall. Choose **Operation → Back up head unit** to make one at any time; nothing on the head unit changes.
+
+- Backups are saved in `Documents/iDriveDeck Backups/<date>-<time>-<firmware>/` on your computer: `manifest.json` (firmware, framework hashes, display, SHA-256 of every file) and `files/`.
+- They cover every folder under `/var/opt/hmi/data/ID5/Plugins`, including other vendors' plug-ins, and the app settings beside it: `gateway-ip.txt`, BoostDeck/ShiftDeck/WarmDeck/LaunchDeck preferences and records, and ID6 Library settings. BMW software, other HMI files and the head unit's coding are not included; roll those back with E-Sys/ISTA and an NCD coding backup.
+
+To roll back, choose **Operation → Restore a backup**, select a backup and confirm. The installer:
+
+1. Checks every file in the backup against its manifest and refuses a backup made on different head-unit software (other framework hashes).
+2. Backs up the current state to your computer first, so the restore can be undone with another restore.
+3. Stages the backup on the head unit and verifies each upload.
+4. Under the install lock, moves the current app folders and settings into the head-unit transaction folder and moves the backup in. Apps installed after the backup are removed this way (kept in that folder). Any failure moves everything back.
+
+Restart iDrive while parked after a restore.
+
+Older installer versions only kept head-unit transaction folders. To use one of those, move its intact original folders back as described in the [restore directions](AgentReadMe.md#uninstall).
 
 Use **My Vehicle → ID6 App Updates** on full-screen ID6 for future signed USB packages. The desktop installer installs v0.7.19.
