@@ -116,11 +116,33 @@ Native code needs the QNX SDP 6.5 toolchain (ARM GCC 4.4.2 or 4.8.2), as iDriveD
 `qnx-armv7le.toolchain.cmake` already require. bimmulator builds small programs with plain clang and stub
 libraries, but without QNX headers and libc++ that does not scale to OpenSSL, libplist and a C++ plug-in.
 
+## Phase 0: probe the car (read-only)
+
+`tools/capture_headunit.py --airplay` checks one car without changing anything. Park, wake iDrive, enable
+temporary SSH, connect wired ENET, then from `source/` (works in Windows PowerShell, macOS and Linux):
+
+```sh
+python3 tools/capture_headunit.py --head HEAD_IP --airplay --out PRIVATE_NEW_DIR
+```
+
+Add `--legacy` if the head unit's old SSH server needs legacy algorithms. The tool prints a summary and writes
+`compatibility.json` with an `airplay` section:
+
+- per node (`ssh_node`, plus `hu-omap` on split-node units): which of the decoder, Screen, audio, Wi-Fi,
+  CarPlay-licence and Wi-Fi Direct files exist, which processes run (`mm-renderer`, `mdnsd`, `hostapd`,
+  `wpa_supplicant`, `io-audio`, `HmiMain3D`, `iAP2ProtocolMgmt`, `Connectivity`, `nbt-aad`), and the state of
+  `uap0`/`wfd0`/`wlan0`/`mlan0` (up, running, private IPv4 address);
+- `assessment`: hardware decoder, screen, audio, whether the CarPlay hotspot or Wi-Fi Direct network is usable,
+  `ready_for_video_sink`, `ready_for_receiver`, and notes on what is missing.
+
+On the head unit it only runs `test -e`, reads `/proc/<pid>/exefile` and runs `ifconfig`. It never reads the
+Wi-Fi configuration files or passphrases, and it drops SSIDs (the Wi-Fi Direct name contains the VIN) and MAC
+addresses before saving. Review the JSON before sharing it.
+
 ## Plan
 
-0. **Probe the car (read-only).** Extend `tools/capture_headunit.py`: coding (`CONN_CARPLAY`, Miracast/WLAN),
-   `ifconfig` for `uap0`/`wfd0`, presence of `iap2_Wifi.cfg` / `WFDPass.conf`, whether `mm-renderer` and `mdnsd`
-   run. Decides which network a given car can offer.
+0. **Probe the car (read-only).** `capture_headunit.py --airplay` (above). Decides which network a given car can
+   offer and whether the decoder path is available.
 1. **Video sink.** `nbt-airplay-sink` drives mm-renderer/mdev and a Screen window. Test on the car by sending a
    recorded H.264 stream from the computer over ENET (no AirPlay yet). Proves decode, window and hand-back to CarPlay.
 2. **Receiver.** Build OpenSSL 3.x + libplist for QNX; port UxPlay `lib/` as `nbt-airplayd`; output to the sink.

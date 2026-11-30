@@ -202,5 +202,138 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(calls[-1], STORAGE)
 
 
+# Realistic QNX 6.5 ifconfig output; the SSID carries a VIN and the interfaces have MAC addresses,
+# none of which may reach the report.
+PRIVATE_VIN = "WBA8E1C50JA123456"
+IFCONFIG = f"""lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 33192
+        inet 127.0.0.1 netmask 0xff000000
+uap0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        ssid CarPlay-{PRIVATE_VIN}
+        address: 00:50:43:aa:bb:cc
+        inet 192.168.20.1 netmask 0xffffff00 broadcast 192.168.20.255
+wfd0: flags=8802<BROADCAST,SIMPLEX,MULTICAST> mtu 1500
+        ssid DIRECT-03-{PRIVATE_VIN}
+        address: 02:50:43:aa:bb:cd
+dwc0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        inet 169.254.199.119 netmask 0xffff0000
+"""
+
+
+def probe_output(files=(), procs=(), ifconfig=IFCONFIG):
+    """What airplay_script() prints on a node (ifconfig lines lose their indentation in `read`)."""
+    from capture_headunit import AIRPLAY_FILES
+    lines = [f"file {key} {'yes' if key in files else 'no'}" for key in AIRPLAY_FILES]
+    lines += [f"proc {name}" for name in procs]
+    lines += ["if " + line.strip() for line in ifconfig.splitlines()]
+    return ("\n".join(lines) + "\n").encode()
+
+
+DECODER = ("mm_renderer", "mmr_client", "mdev_streamer", "ivahd_decoder", "libscreen", "libasound")
+
+
+class AirplayProbeTest(unittest.TestCase):
+    def reader(self, output, split=False, omap_output=None):
+        from capture_headunit import airplay_script
+        calls = []
+
+        def read(command, optional=False):
+            calls.append(command)
+            if command == airplay_script():
+                return output
+            if command.startswith("on -f hu-omap sh -c '") and split:
+                return omap_output if omap_output is not None else output
+            raise AssertionError(command)
+        return read, calls
+
+    def test_carplay_car_is_ready_for_receiver_and_reports_no_secrets(self):
+        from capture_headunit import airplay_snapshot
+        read, _ = self.reader(probe_output(files=DECODER + ("carplay_licence", "mdev_node"),
+                                           procs=("mm-renderer", "io-audio", "HmiMain3D", "mdnsd")))
+        result = airplay_snapshot(read, split=False)
+        a = result["assessment"]
+        self.assertTrue(a["hardware_decoder"] and a["ready_for_video_sink"] and a["ready_for_receiver"])
+        self.assertTrue(a["networks"]["carplay_hotspot"]["usable"])
+        self.assertFalse(a["networks"]["wifi_direct"]["usable"])  # wfd0 down
+        self.assertIn("mdev is currently owned", " ".join(a["notes"]))
+        node = result["nodes"]["ssh_node"]
+        self.assertEqual(node["interfaces"]["uap0"], {"up": True, "running": True, "ipv4": "192.168.20.1"})
+        self.assertNotIn("dwc0", node["interfaces"])  # ENET is not a phone network
+        text = json.dumps(result)
+        for secret in (PRIVATE_VIN, "00:50:43", "DIRECT-03", "CarPlay-"):
+            self.assertNotIn(secret, text)
+
+    def test_miracast_car_without_carplay_uses_wifi_direct(self):
+        from capture_headunit import airplay_snapshot
+        ifconfig = IFCONFIG.replace("uap0: flags=8843<UP,BROADCAST,RUNNING,", "uap0: flags=8802<BROADCAST,") \
+                           .replace("wfd0: flags=8802<", "wfd0: flags=8843<UP,RUNNING,")
+        read, _ = self.reader(probe_output(files=DECODER + ("wfd_passphrase_persistent",),
+                                           procs=("io-audio",), ifconfig=ifconfig))
+        a = airplay_snapshot(read, split=False)["assessment"]
+        self.assertFalse(a["networks"]["carplay_hotspot"]["usable"])
+        self.assertTrue(a["networks"]["wifi_direct"]["usable"])
+        self.assertTrue(a["ready_for_receiver"])
+        self.assertIn("mm-renderer is not running", " ".join(a["notes"]))
+
+    def test_car_without_wifi_or_decoder_explains_what_is_missing(self):
+        from capture_headunit import airplay_snapshot
+        read, _ = self.reader(probe_output(files=("libscreen",), ifconfig="lo0: flags=8049<UP,LOOPBACK> mtu 1\n"))
+        a = airplay_snapshot(read, split=False)["assessment"]
+        self.assertFalse(a["ready_for_video_sink"] or a["ready_for_receiver"])
+        notes = " ".join(a["notes"])
+        self.assertIn("hardware decoder files missing", notes)
+        self.assertIn("no joinable Wi-Fi", notes)
+
+    def test_split_unit_probes_both_nodes(self):
+        from capture_headunit import airplay_snapshot
+        jacinto = probe_output(procs=("Connectivity",))  # Wi-Fi on the Jacinto
+        omap = probe_output(files=DECODER + ("carplay_licence",), procs=("mm-renderer",),
+                            ifconfig="lo0: flags=8049<UP,LOOPBACK> mtu 1\n")
+        read, calls = self.reader(jacinto, split=True, omap_output=omap)
+        result = airplay_snapshot(read, split=True)
+        self.assertEqual(set(result["nodes"]), {"ssh_node", "hu-omap"})
+        self.assertTrue(result["assessment"]["ready_for_receiver"])  # decoder on OMAP, uap0 on Jacinto
+        self.assertEqual(len(calls), 2)
+
+    def test_unreadable_node_is_reported_unavailable(self):
+        from capture_headunit import airplay_snapshot
+        for failure in (b"", OSError("private"), subprocess.TimeoutExpired("x", 60)):
+            def read(command, optional=False, failure=failure):
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
+            result = airplay_snapshot(read, split=False)
+            self.assertEqual(result["nodes"]["ssh_node"], {"status": "unavailable"})
+            self.assertFalse(result["assessment"]["ready_for_receiver"])
+
+    def test_probe_script_is_read_only_and_wrappable(self):
+        from capture_headunit import airplay_script
+        script = airplay_script()
+        self.assertNotIn("'", script)  # embedded in on -f hu-omap sh -c '...'
+        for forbidden in ("WFDPass", "iap2_Wifi.cfg; cat", " > ", ">>", "rm ", "mv ", "cp ", "slay", "kill"):
+            if forbidden == "WFDPass":
+                self.assertNotIn("cat /var/opt/conn/WFDPass", script)
+            else:
+                self.assertNotIn(forbidden, script)
+        self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0)
+
+    def test_cli_airplay_flag_prints_summary(self):
+        from capture_headunit import airplay_script
+        probe = probe_output(files=DECODER + ("carplay_licence",), procs=("io-audio",))
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "capture"
+            args = ["capture_headunit.py", "--head", "169.254.10.3", "--out", str(out), "--airplay"]
+
+            def mocked_ssh(head, legacy, command, optional=False):
+                return probe if command == airplay_script() else mock_head()(command, optional)
+
+            printed = StringIO()
+            with patch("sys.argv", args), patch("capture_headunit.ssh_read", side_effect=mocked_ssh), \
+                    redirect_stdout(printed):
+                main()
+            result = json.loads((out / "compatibility.json").read_text())
+            self.assertTrue(result["airplay"]["assessment"]["ready_for_receiver"])
+            self.assertIn("Ready for the receiver: yes", printed.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
